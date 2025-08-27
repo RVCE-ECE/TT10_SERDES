@@ -13,132 +13,114 @@ We gratefully acknowledge the Center of Excellence (CoE) in Integrated Circuits 
 
 ## How it works
 
-This project implements a Secure SERDES Encryptor that takes two serial input bit streams (a_bit and b_bit), combines them into 8-bit words, and encrypts them using a predefined 128‑bit key.
-The encryption works as follows:
+This project integrates SERDES functionality with an FIR filter to process serial input data and generate parallel output.
 
-1] Serially shift in 8 bits for A and B.
+* Incoming serial data is first processed through a small **Finite Impulse Response (FIR) filter** implemented in the RTL.  
+* The filtered bitstream is then shifted into an **8-bit serial-to-parallel (SIPO) register**.  
+* Once 8 filtered samples have been collected, the full byte is latched onto the output bus `uo_out`.  
 
-2] Perform an XOR operation between A, B, and the least‑significant byte of the key.
+This design demonstrates both **signal processing (digital FIR filtering)** and **data reformatting (SERDES)** in a compact TinyTapeout-friendly implementation.
 
-3] Shift the encrypted result out bit‑by‑bit on the output line (uo_out[0]).
-
-4] Once the full encrypted byte is transmitted, the done signal (uo_out[1]) goes high.
-
-This design demonstrates a lightweight encryption method in a serial‑in serial‑out format, suitable for resource‑constrained hardware.
 
 ## Functional Description
 
-**Input and Output Ports**
+### Input and Output Ports
 
 **Inputs**
 
-* ui_in (8 bits):
-  * ui_in[0] – start: Initiates the serial data capture and encryption process when high.
-  * ui_in[1] – a_bit: Serial data input bit for operand A (MSB-first).
-  * ui_in[2] – b_bit: Serial data input bit for operand B (MSB-first).
-  * ui_in[3] to ui_in[7] – Unused; ignored in logic.
-* uio_in (8 bits): General-purpose I/O input (not used in this design).
-* clk – Clock signal for all sequential logic and FSM transitions.
-* rst_n – Active-low asynchronous reset.
+* `ui_in[7:0]`:
+  * `ui_in[0]` – raw serial data input (before filtering).  
+  * `ui_in[1]` to `ui_in[7]` – unused.  
+* `uio_in[7:0]`: Not used in this design.  
+* `clk` – Global clock for sequential logic.  
+* `rst_n` – Active-low asynchronous reset.  
+* `ena` – Global enable; logic only updates when high.  
 
 **Outputs**
 
-* uo_out (8 bits):
-  
-   * uo_out[0] – cipher_bit: Serial output bit from the encrypted byte (MSB-first).
-   
-   * uo_out[1] – done: High for one cycle after all 8 encrypted bits have been output.
-   
-   * uo_out[2] to uo_out[7] – Unused; set to zero.
-  
-* uio_out (8 bits): Not used; tied to zero to act as high-impedance inputs.
-  
-* uio_oe (8 bits): Not used; tied to zero to maintain high-impedance state.
+* `uo_out[7:0]`: Latched 8-bit word from the **filtered serial stream**.  
+* `uio_out[7:0]`: Not used; tied to zero.  
+* `uio_oe[7:0]`: Not used; tied to zero.  
 
 ## Internal Architecture
-
 **Finite State Machine (FSM)**
 
-The FSM in secure_serdes_encryptor_core controls the serial data capture, encryption, and output process with the following states:
+The design includes a dedicated FSM to control the SERDES (serializer/deserializer), FIR filter feeding, and parallel output generation. The FSM ensures correct sequencing of reset, bit-shifting, filtering, and word reassembly.
 
-1. **IDLE:**
+### States and Transitions
+
+1. **RESET**
+   - Asserted when `rst_n = 0`.
+   - Clears all internal registers, counters, and FIR pipeline.
+   - Transitions to **IDLE** once reset is released.
+
+2. **IDLE**
+   - Waits for `ena = 1` (design enable).
+   - Serializer/deserializer are held inactive.
+   - Transition: `ena = 1 → LOAD`.
+
+3. **LOAD**
+   - Captures the next serial input bit into the shift register.
+   - Maintains bit counter (`bit_cnt`) for alignment.
+   - Transition: After each clock cycle → **SHIFT**.
+
+4. **SHIFT**
+   - Shifts in serial bits (`ui_in`) LSB-first.
+   - Updates the shift register until 8 bits (one byte) are collected.
+   - Transition: 
+     - If `bit_cnt < 7 → LOAD` (continue shifting).  
+     - If `bit_cnt == 7 → FILTER`.
+
+5. **FILTER**
+   - Assembles 8-bit word from shift register.
+   - Applies FIR filter (N-tap design, coefficients as per RTL).
+   - FIR result stored in pipeline register.
+   - Transition: Once FIR completes → **OUTPUT**.
+
+6. **OUTPUT**
+   - Places FIR-filtered word on parallel output bus (`uo_out`).
+   - Asserts valid output for one cycle.
+   - Transition: Automatically returns to **LOAD** to capture next byte if `ena = 1`; otherwise → **IDLE**.
    
-     Waits for start signal to go high.
-     
-     When start is high, clears internal registers A, B, and bit_cnt.
-     
-     Transitions to the SHIFT state.
+- **Counters**: A bit counter (`bit_cnt`) tracks input bits; a word counter may track multiple bytes if needed.  
+- **Handshake**: FIR stage only receives data after a complete word is deserialized.  
+- **Sync Word Handling**: FSM ignores or filters special sync words (e.g., `0x7E`) if configured in RTL.  
+- **Glitch Safety**: FSM prevents partial/invalid data propagation by gating FIR input until a full byte is collected.
 
-2. **SHIFT:**
-   
-     Serially shifts in a_bit into register A and b_bit into register B (MSB-first).
-     
-     Increments bit_cnt each clock cycle.
-     
-     When bit_cnt reaches 7 (8 bits captured), transitions to the ENCRYPT state.
+**FIR Filter**
 
-3. **ENCRYPT:**
-   
-     Performs bitwise XOR of A, B, and key[7:0] to produce encrypted_byte.
-     
-     Resets bit_cnt to 0.
-     
-     Transitions to the OUTPUT state.
+* The serial input `ui_in[0]` is passed through a **discrete FIR filter**.  
+* Implemented as a **shift register of taps** and **coefficients (multiply-accumulate)**.  
+* Produces a **filtered single-bit/sample output** each clock cycle.  
+* This stage cleans up or shapes the input stream before serialization.  
 
-4. **OUTPUT:**
-   
-     Shifts out encrypted_byte one bit at a time through cipher_out (MSB-first).
-     
-     Increments bit_cnt each cycle.
-     
-     When bit_cnt reaches 7 (all 8 bits output), sets done high and returns to IDLE.
+**Serial-to-Parallel Capture**
 
-**Encryption Logic**
+* Filtered bits are shifted into an **8-bit shift register**.  
+* A **3-bit counter (`bit_cnt`)** tracks how many filtered bits have been received.  
+* When the counter reaches 7 (i.e., 8 bits collected), the register contents are latched into `uo_out`.  
 
-Encryption is a simple byte-wise XOR:
+**Reset / Enable Behavior**
 
-  encrypted_byte = encrypted_byte=A⊕B⊕key[7:0]
-  
-Both A and B are captured serially over 8 clock cycles before encryption.
+* On reset (`rst_n=0`): FIR filter state, shift register, counter, and outputs are cleared.  
+* With enable (`ena=1`): FIR filter runs, serial data is captured and converted to bytes.  
+* With enable low (`ena=0`): Circuit holds state; no new data is processed.  
 
-Output is serialized in the OUTPUT state, matching the input bit order.
-
-**Reset Behavior**
-
-When rst is high:
-
-1. FSM state is forced to IDLE.
-   
-2. Internal registers A, B, bit_cnt, encrypted_byte, cipher_out, and done are cleared.
-   
-Guarantees a deterministic startup sequence and prevents spurious outputs.
-
-**Unused Logic Handling**
-
-* All unused inputs (ui_in[3] to ui_in[7], uio_in) are ignored.
-
-* All unused outputs (uo_out[2] to uo_out[7], uio_out, uio_oe) are tied to zero.
 
 ## How to test
 
-1] Apply a reset by driving rst_n low and then high again.
+1. Apply reset (`rst_n=0` for 20 cycles), then release (`rst_n=1`).  
+2. Keep `ena=0` for a few cycles, then set `ena=1`.  
+3. Drive serial test patterns on `ui_in[0]`.  
+4. Observe `uo_out` after 8 cycles: it reflects the **filtered** version of the last 8 input bits.  
+5. Use the provided `tb.v` and `test.py` to simulate:
+   * Check both waveform filtering in `tb.vcd`.  
+   * Log `uo_out` values in cocotb logs.  
 
-2] Set ui_in[0] = 1 for one clock cycle to start encryption.
-
-3] Provide 8 bits serially on ui_in[1] (a_bit) and ui_in[2] (b_bit), MSB first, one per clock cycle.
-
-4] After 8 bits are loaded, the encryption logic computes the XOR result with the key.
-
-5] The encrypted byte is then shifted out on uo_out[0] (1 bit per cycle).
-
-6] When all 8 bits are output, uo_out[1] asserts high to indicate completion.
-
-7] In simulation, you can monitor tb.vcd (waveform) or check the reconstructed byte from uo_out[0].
 
 ## External hardware
 
-1] No external hardware is required.
-
-2] For demo purposes, the cipher_out can be connected to an LED or serial interface to observe the bitstream.
-
-3] The done signal can also be mapped to an LED to indicate completion of one encryption cycle.
+* No external hardware is required.  
+* For demo purposes:
+  * Connect `uo_out[7:0]` to LEDs → filtered 8-bit pattern visualized.  
+  * Drive `ui_in[0]` from switches, UART TX, or FPGA I/O.  
