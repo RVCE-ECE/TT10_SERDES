@@ -1,81 +1,68 @@
 `default_nettype none
 `timescale 1ns / 1ps
 
-/* This testbench just instantiates the module and makes some convenient wires
-   that can be driven / tested by the cocotb test.py.
-*/
-module tb ();
+module tb;
 
-  // VCD Dump
-  initial begin
-    $dumpfile("tb.vcd");
-    $dumpvars(0, tb);
-  end
+    reg clk;
+    reg rst_n;
+    reg ena;
+    reg [7:0] ui_in;       // input bus
+    reg [7:0] uio_in;      // not used
+    wire [7:0] uio_out;    // not used
+    wire [7:0] uio_oe;     // not used
+    wire [7:0] uo_out;     // output bus
 
-  // DUT Interface
-  reg clk;
-  reg rst_n;
-  reg ena;
-  reg [7:0] ui_in;
-  reg [7:0] uio_in;
-  wire [7:0] uo_out;
-  wire [7:0] uio_out;
-  wire [7:0] uio_oe;
+    // Instantiate DUT
+    tt_um_serdes dut (
+        .ui_in(ui_in),
+        .uio_in(uio_in),
+        .uio_out(uio_out),
+        .uio_oe(uio_oe),
+        .clk(clk),
+        .rst_n(rst_n),
+        .uo_out(uo_out),
+        .ena(ena)
+    );
 
-`ifdef GL_TEST
-  wire VPWR = 1'b1;
-  wire VGND = 1'b0;
-`endif
+    // Clock generator: 100MHz (10ns period)
+    always #5 clk = ~clk;
 
-  // Instantiate DUT
-  tt_um_serdes user_project (
-`ifdef GL_TEST
-    .VPWR(VPWR),
-    .VGND(VGND),
-`endif
-    .clk    (clk),
-    .rst_n  (rst_n),
-    .ena    (ena),
-    .ui_in  (ui_in),
-    .uo_out (uo_out),
-    .uio_in (uio_in),
-    .uio_out(uio_out),
-    .uio_oe (uio_oe)
-  );
+    // Task to send one byte serially (LSB first)
+    task send_byte(input [7:0] data);
+        integer i;
+        begin
+            $display("[%0t] Sending byte 0x%02h", $time, data);
+            for (i = 0; i < 8; i = i + 1) begin
+                ui_in[0] = data[i];
+                #10;  // one clock period
+            end
+        end
+    endtask
 
-  // Clock generation: 10ns period
-  always #5 clk = ~clk;
+    // Test sequence
+    initial begin
+        $dumpfile("tb.vcd");
+        $dumpvars(0, tb);
 
-  // Internal test registers
-  reg [7:0] A_data = 8'h02; // 11000011
-  reg [7:0] B_data = 8'h03; // 01011010
-  integer i;
+        clk    = 0;
+        rst_n  = 0;
+        ena    = 0;
+        ui_in  = 8'd0;
+        uio_in = 8'd0;
 
-  initial begin
-    // Initialize
-    clk = 0;
-    rst_n = 0;
-    ena = 1;
-    ui_in = 0;
-    uio_in = 0;
+        // Longer reset (50ns instead of 20ns)
+        #50 rst_n = 1;
 
-    // Apply reset
-    #20 rst_n = 1;
+        // Hold idle inputs before enable
+        #20;
+        ena = 1;
 
-    // Pulse start = 1 for 1 cycle
-    ui_in[0] = 1'b1;  // start
-    #10;
-    ui_in[0] = 1'b0;  // stop start signal
+        // Apply same patterns as in test.py
+        send_byte(8'h00);   // test byte
 
-    // Shift in 8 bits MSB to LSB
-    for (i = 7; i >= 0; i = i - 1) begin
-      ui_in[1] = A_data[i];  // a_bit
-      ui_in[2] = B_data[i];  // b_bit
-      #10;
+        // Extra idle cycles
+        #200;
+        $finish;
     end
-
-    // Wait to observe cipher output and done
-   // #50 $finish;
-  end
 
 endmodule
